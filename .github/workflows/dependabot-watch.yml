@@ -1,8 +1,9 @@
 name: Dependabot watch
 
 # Auto-merge normally lands a Dependabot PR within minutes, so one open longer than a day
-# is stuck: a failed test check, or an expired or revoked DEPENDABOT_AUTOMERGE_TOKEN.
-# Open one labeled issue (GitHub emails the assignee) instead of letting dependencies age.
+# is stuck: a failed test check, an expired or revoked DEPENDABOT_AUTOMERGE_TOKEN, or a
+# merge GitHub skipped. Open one labeled issue (GitHub emails the assignee) instead of
+# letting dependencies age. Close it once nothing is stuck, so the next stuck PR can open one.
 on:
   schedule:
     - cron: "0 14 * * *"  # daily, 9am ET (EST) / 10am ET (EDT)
@@ -33,17 +34,32 @@ jobs:
             const stuck = prs.filter(pr =>
               pr.user.login === 'dependabot[bot]' && !pr.head.ref.includes('-major-') &&
               Date.parse(pr.created_at) < cutoff);
-            if (stuck.length === 0) {
-              core.info('No stuck Dependabot PRs.');
-              return;
-            }
-
             const open = await github.rest.issues.listForRepo({
               owner: context.repo.owner,
               repo: context.repo.repo,
               state: 'open',
               labels: 'dependabot-stuck',
             });
+            if (stuck.length === 0) {
+              core.info('No stuck Dependabot PRs.');
+              // An open issue would stop the next stuck PR from opening a new one.
+              for (const issue of open.data) {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  body: 'No Dependabot PRs are stuck now. Closing.',
+                });
+                await github.rest.issues.update({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  state: 'closed',
+                  state_reason: 'completed',
+                });
+              }
+              return;
+            }
             if (open.data.length > 0) {
               core.info('An open issue already reports this.');
               return;
@@ -60,6 +76,7 @@ jobs:
 
             1. **Check the test check** on each PR. A failure means the update breaks something.
             2. **Check the Dependabot auto-merge run** on each PR. An auth error means DEPENDABOT_AUTOMERGE_TOKEN expired or was revoked: make a new one and save it as a Dependabot secret with the same name.
+            3. **Auto-merge on and the test check passed, but still open:** GitHub skipped the merge. Comment \`@dependabot rebase\` on the PR. The rebase runs the checks again and auto-merge lands it.
 
             ${list}
 
